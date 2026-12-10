@@ -82,7 +82,8 @@ void ScreenSyncOverlay::UpdateText() {
     }
   }
 
-  if (GAMESTATE->song_options_.GetCurrent().assist_clap_) {
+  if (!GetCommandlineArgument("capture-ready") &&
+      GAMESTATE->song_options_.GetCurrent().assist_clap_) {
     vs.push_back("Assist Clap");
   }
 

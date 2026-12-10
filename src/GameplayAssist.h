@@ -1,6 +1,8 @@
 #ifndef GameplayAssist_H
 #define GameplayAssist_H
 
+#include <fstream>
+
 #include "PlayerState.h"
 #include "RageSound.h"
 
@@ -25,6 +27,7 @@ class GameplayAssist {
   RageSound sound_assist_metronome_measure_;
   /** @brief the sound made when crossing a new beat. */
   RageSound sound_assist_metronome_beat_;
+  std::ofstream capture_ticks_;
 };
 
 #endif

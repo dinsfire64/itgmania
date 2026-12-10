@@ -2,6 +2,7 @@
 """Record a loaded song's autoplay gameplay on an X11 desktop."""
 
 import argparse
+from array import array
 import os
 from pathlib import Path
 import re
@@ -48,6 +49,47 @@ def safe_filename(title):
     return name or "Untitled"
 
 
+def resolve_game_asset(game, path):
+    asset = Path(path)
+    if asset.is_file():
+        return asset
+    asset = game.resolve().parent / path.lstrip("/")
+    if not asset.is_file():
+        raise RuntimeError(f"game audio file not found: {path}")
+    return asset
+
+
+def write_assist_ticks(game, events_file, frame_zero_file, output_file):
+    lines = events_file.read_text().splitlines()
+    if len(lines) < 2:
+        return False
+    sample_path = resolve_game_asset(game, lines[0])
+    sample_bytes = subprocess.check_output([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(sample_path),
+        "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"])
+    sample = array("h")
+    sample.frombytes(sample_bytes)
+    if sys.byteorder != "little":
+        sample.byteswap()
+    frame_zero = int(frame_zero_file.read_text().strip())
+    starts = [round((int(value) - frame_zero) * 48000 / 1000000) * 2
+              for value in lines[1:]]
+    starts = [start for start in starts if start + len(sample) > 0]
+    if not starts:
+        return False
+    last_sample = max((start + len(sample) for start in starts), default=0)
+    mixed = array("h", [0]) * max(0, last_sample)
+    for start in starts:
+        for index, value in enumerate(sample):
+            target = start + index
+            if 0 <= target < len(mixed):
+                mixed[target] = max(-32768, min(32767, mixed[target] + value))
+    if sys.byteorder != "little":
+        mixed.byteswap()
+    output_file.write_bytes(mixed.tobytes())
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("song", nargs="?", help="loaded song as Group/Song")
@@ -59,6 +101,16 @@ def main():
                         help="player 1 difficulty or edit description; defaults to hardest")
     parser.add_argument("--p2", "--right", dest="p2_chart",
                         help="player 2 difficulty or edit description; defaults to hardest")
+    parser.add_argument("--p1-reverse", action="store_true",
+                        help="enable Reverse for player 1")
+    parser.add_argument("--p2-reverse", action="store_true",
+                        help="enable Reverse for player 2")
+    parser.add_argument("--p1-mod", action="append", default=[], metavar="MOD",
+                        help="player 1 mod, repeatable (e.g. '50%% Mini')")
+    parser.add_argument("--p2-mod", action="append", default=[], metavar="MOD",
+                        help="player 2 mod, repeatable (e.g. 'Mini')")
+    parser.add_argument("--assist-tick", action="store_true",
+                        help="mix the chart's assist clap into the video")
     parser.add_argument("--style", default="single")
     parser.add_argument("--speed", "--speed-mod", dest="speed_mod",
                         help="speed mod such as M400 or C400")
@@ -101,8 +153,10 @@ def main():
             parser.error(f"output already exists: {args.output}")
         if args.song.count("/") != 1 or ";" in args.song:
             parser.error("song must be Group/Song and cannot contain semicolons")
-    if args.style != "single" and args.p2_chart:
-        parser.error("--p2 is only available for --style single")
+    if args.style != "single" and (args.p2_chart or args.p2_reverse or args.p2_mod):
+        parser.error("player 2 options are only available for --style single")
+    if any(";" in mod or "\n" in mod for mod in args.p1_mod + args.p2_mod):
+        parser.error("player mods cannot contain semicolons or newlines")
     if args.speed_mod and not re.fullmatch(r"[MCmc][1-9][0-9]*(?:\.[0-9]+)?", args.speed_mod):
         parser.error("--speed must be a positive M or C speed, such as M400 or C400")
 
@@ -164,6 +218,9 @@ def record_song(args):
         ffmpeg_log = Path(temporary) / "ffmpeg.log"
         frames = Path(temporary) / "frames.rgba"
         metadata = Path(temporary) / "music.txt"
+        tick_events = Path(temporary) / "ticks.txt"
+        frame_zero = Path(temporary) / "frame_zero.txt"
+        tick_audio = Path(temporary) / "ticks.pcm"
         video = Path(temporary) / "video.mp4"
         if not args.realtime:
             os.mkfifo(frames)
@@ -171,6 +228,8 @@ def record_song(args):
         mode = f"playmode,regular;style,{style};song,{args.song}"
         if args.speed_mod:
             mode += f";mod,{args.speed_mod.upper()}"
+        if args.assist_tick:
+            mode += ";mod,clap"
         game_command = [str(args.game.resolve()), "--player=1", f"--mode={mode}",
                         f"--capture-ready={ready}", f"--capture-done={done}",
                         f"--capture-error={error}"]
@@ -180,9 +239,18 @@ def record_song(args):
             game_command.append(f"--capture-p1={args.p1_chart}")
         if args.p2_chart:
             game_command.append(f"--capture-p2={args.p2_chart}")
+        for player in (1, 2):
+            mods = list(getattr(args, f"p{player}_mod"))
+            if getattr(args, f"p{player}_reverse"):
+                mods.append("Reverse")
+            if mods:
+                game_command.append(f"--capture-mod-p{player}={','.join(mods)}")
         if not args.realtime:
             game_command += [f"--capture-frames={frames}", f"--capture-fps={args.fps}",
                              f"--capture-metadata={metadata}"]
+            if args.assist_tick:
+                game_command += [f"--capture-ticks={tick_events}",
+                                 f"--capture-frame-zero={frame_zero}"]
         game = subprocess.Popen(game_command, cwd=args.game.resolve().parent)
         encoder = None
         try:
@@ -257,20 +325,32 @@ def record_song(args):
                 if not metadata.exists():
                     raise RuntimeError("game did not provide song audio metadata")
                 music_path, delay_text = metadata.read_text().splitlines()[:2]
-                music = Path(music_path)
-                if not music.is_file():
-                    music = args.game.resolve().parent / music_path.lstrip("/")
-                if not music.is_file():
-                    raise RuntimeError(f"song audio file not found: {music_path}")
+                music = resolve_game_asset(args.game, music_path)
                 delay_ms = max(0, round(float(delay_text) * 1000))
                 print("Adding song audio...", flush=True)
-                subprocess.run([
+                mux_command = [
                     "ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
-                    "-i", str(video), "-i", str(music),
-                    "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                    "-filter:a", f"adelay={delay_ms}:all=1,apad", "-c:a", "aac",
+                    "-i", str(video), "-i", str(music)]
+                have_ticks = (args.assist_tick and tick_events.exists() and
+                              frame_zero.exists() and
+                              write_assist_ticks(args.game, tick_events,
+                                                 frame_zero, tick_audio))
+                if have_ticks:
+                    mux_command += [
+                        "-f", "s16le", "-ar", "48000", "-ac", "2", "-i",
+                        str(tick_audio), "-filter_complex",
+                        f"[1:a]adelay={delay_ms}:all=1,apad[main];"
+                        "[2:a]volume=0.5[ticks];"
+                        "[main][ticks]amix=inputs=2:duration=first:normalize=0[audio]",
+                        "-map", "0:v:0", "-map", "[audio]"]
+                else:
+                    mux_command += ["-map", "0:v:0", "-map", "1:a:0",
+                                    "-filter:a", f"adelay={delay_ms}:all=1,apad"]
+                mux_command += [
+                    "-c:v", "copy", "-c:a", "aac",
                     "-b:a", "192k", "-shortest", "-movflags", "+faststart",
-                    str(args.output.resolve())], check=True)
+                    str(args.output.resolve())]
+                subprocess.run(mux_command, check=True)
             print(f"Saved {args.output}")
         except Exception as exc:
             error.write_text(str(exc))

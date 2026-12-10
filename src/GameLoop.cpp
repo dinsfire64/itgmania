@@ -337,6 +337,14 @@ void GameLoop::RunGameLoop() {
     SCREENMAN->Draw();
     if (exporting && SCREENMAN->GetTopScreen() &&
         SCREENMAN->GetTopScreen()->GetScreenType() == gameplay) {
+      if (exported_frames == 0) {
+        std::string frame_zero_path;
+        if (GetCommandlineArgument("capture-frame-zero", &frame_zero_path)) {
+          RageTimer frame_time;
+          std::ofstream zero(frame_zero_path.c_str());
+          zero << (frame_time.secs_ * 1000000ULL + frame_time.us_) << '\n';
+        }
+      }
       RageSurface* frame = DISPLAY->CreateScreenshot();
       if (!frame || frame->fmt_.bytes_per_pixel_ != 4) {
         RageException::Throw("Capture requires a 32-bit display surface");

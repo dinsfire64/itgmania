@@ -7,12 +7,19 @@
 #include "NoteData.h"
 #include "NoteTypes.h"
 #include "RageSoundManager.h"
+#include "RageUtil.h"
 #include "SongPosition.h"
 #include "Steps.h"
 #include "ThemeManager.h"
 
 void GameplayAssist::Init() {
-  sound_assist_clap_.Load(THEME->GetPathS("GameplayAssist", "clap"), true);
+  const std::string clap_path = THEME->GetPathS("GameplayAssist", "clap");
+  sound_assist_clap_.Load(clap_path, true);
+  std::string capture_path;
+  if (GetCommandlineArgument("capture-ticks", &capture_path)) {
+    capture_ticks_.open(capture_path.c_str());
+    capture_ticks_ << clap_path << '\n';
+  }
   sound_assist_metronome_measure_.Load(
       THEME->GetPathS("GameplayAssist", "metronome measure"), true);
   sound_assist_metronome_beat_.Load(
@@ -73,6 +80,10 @@ void GameplayAssist::PlayTicks(const NoteData& nd, const PlayerState* ps) {
       p.start_time_ =
           position.last_beat_update_ +
           (seconds_until - (float)CommonMetrics::TICK_EARLY_SECONDS);
+      if (capture_ticks_.is_open()) {
+        capture_ticks_ << (p.start_time_.secs_ * 1000000ULL +
+                           p.start_time_.us_) << '\n';
+      }
       sound_assist_clap_.Play(false, &p);
     }
   }

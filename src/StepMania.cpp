@@ -1015,6 +1015,12 @@ int sm_main(int argc, char* argv[]) {
           break;
         }
         GAMESTATE->cur_steps_[pn].Set(chosen);
+        std::string player_mods;
+        if (GetCommandlineArgument(
+                pn == PLAYER_1 ? "capture-mod-p1" : "capture-mod-p2",
+                &player_mods) && !player_mods.empty()) {
+          GAMESTATE->ApplyPreferredModifiers(pn, player_mods);
+        }
       }
     }
     if (!chart_error.empty()) {
