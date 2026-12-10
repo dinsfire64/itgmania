@@ -888,9 +888,12 @@ void RageDisplay_Legacy::EndFrame() {
     CameraPopMatrix();
   }
 
-  FrameLimitBeforeVsync();
-  g_pWind->SwapBuffers();
-  FrameLimitAfterVsync();
+  const bool exporting = GetCommandlineArgument("capture-frames");
+  if (!exporting) {
+    FrameLimitBeforeVsync();
+    g_pWind->SwapBuffers();
+    FrameLimitAfterVsync();
+  }
 
   // Some would advise against glFinish(), ever. Those people don't realize
   // the degree of freedom GL hosts are permitted in queueing commands.
@@ -901,7 +904,7 @@ void RageDisplay_Legacy::EndFrame() {
   // glFinish() blocks. We WANT to block. Why? This puts the engine state
   // reflected by the next frame as close as possible to the on-screen
   // appearance of that frame.
-  glFinish();
+  if (!exporting) glFinish();
 
   g_pWind->Update();
 
@@ -931,7 +934,7 @@ RageSurface* RageDisplay_Legacy::CreateScreenshot() {
 
     // TODO: revisit for MacOS, where backbuffer size can be less than window
     // size
-    glReadBuffer(GL_FRONT);
+    glReadBuffer(GetCommandlineArgument("capture-frames") ? GL_BACK : GL_FRONT);
     DebugAssertNoGLError();
 
     glReadPixels(

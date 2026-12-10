@@ -66,18 +66,20 @@ void ScreenSyncOverlay::UpdateText() {
   // Update Status
   std::vector<std::string> vs;
 
-  PlayerController pc = GamePreferences::m_AutoPlay.Get();
-  switch (pc) {
-    case PC_HUMAN:
-      break;
-    case PC_AUTOPLAY:
-      vs.push_back(AUTO_PLAY);
-      break;
-    case PC_CPU:
-      vs.push_back(AUTO_PLAY_CPU);
-      break;
-    default:
-      FAIL_M(ssprintf("Invalid PlayerController: %i", pc));
+  if (!GetCommandlineArgument("capture-ready")) {
+    PlayerController pc = GamePreferences::m_AutoPlay.Get();
+    switch (pc) {
+      case PC_HUMAN:
+        break;
+      case PC_AUTOPLAY:
+        vs.push_back(AUTO_PLAY);
+        break;
+      case PC_CPU:
+        vs.push_back(AUTO_PLAY_CPU);
+        break;
+      default:
+        FAIL_M(ssprintf("Invalid PlayerController: %i", pc));
+    }
   }
 
   if (GAMESTATE->song_options_.GetCurrent().assist_clap_) {

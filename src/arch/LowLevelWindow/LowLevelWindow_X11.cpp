@@ -23,6 +23,7 @@ using namespace X11Helper;
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/extensions/Xrandr.h>
+#include <unistd.h>
 #if defined(HAVE_XINERAMA)
 #include <X11/extensions/Xinerama.h>
 #endif
@@ -334,6 +335,11 @@ std::string LowLevelWindow_X11::TryVideoMode(
     XChangeProperty(
         Dpy, Win, XA_WM_NAME, XA_STRING, 8, PropModeReplace,
         reinterpret_cast<unsigned char*>(window_title), strlen(window_title));
+    // Let desktop tools identify this window by the owning game process.
+    unsigned long window_pid = static_cast<unsigned long>(getpid());
+    XChangeProperty(Dpy, Win, XInternAtom(Dpy, "_NET_WM_PID", False),
+                    XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<unsigned char*>(&window_pid), 1);
 
     if (g_pContext) {
       glXDestroyContext(Dpy, g_pContext);

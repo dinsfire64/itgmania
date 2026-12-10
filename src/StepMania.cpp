@@ -1,6 +1,9 @@
 #include "StepMania.h"
 
 #include <cstdlib>
+#include <chrono>
+#include <fstream>
+#include <thread>
 #include <utility>
 
 #include "DateTime.h"
@@ -21,6 +24,7 @@
 #include "CommandLineActions.h"
 #include "CommonMetrics.h"
 #include "Game.h"
+#include "GamePreferences.h"
 #include "GameSoundManager.h"
 #include "InputEventPlus.h"
 #include "LocalizedString.h"
@@ -76,10 +80,14 @@
 #include "ProfileManager.h"
 #include "RageFileManager.h"
 #include "ScreenManager.h"
+#include "Song.h"
 #include "SongCacheIndex.h"
 #include "SongManager.h"
+#include "SongUtil.h"
 #include "SpecialFiles.h"
 #include "StatsManager.h"
+#include "Steps.h"
+#include "Style.h"
 #include "ThemeManager.h"
 #include "UnlockManager.h"
 #include "ver.h"
@@ -949,6 +957,9 @@ int sm_main(int argc, char* argv[]) {
     return 0;
   }
 
+  if (GetCommandlineArgument("capture-frames")) {
+    PREFSMAN->vsync_.Set(false);
+  }
   StartDisplay();
 
   StoreActualGraphicOptions();
@@ -966,10 +977,90 @@ int sm_main(int argc, char* argv[]) {
 
   StepMania::ResetGame();
 
+  // Allow an external recorder to attach before the first gameplay frame.
+  std::string captureReady;
+  if (GetCommandlineArgument("capture-ready", &captureReady)) {
+    Song* song = GAMESTATE->cur_song_.Get();
+    const Style* style = GAMESTATE->GetCurrentStyle(PLAYER_1);
+    std::string chart_error;
+    if (!song || !style) {
+      chart_error = "Song or style not found in the loaded Songs directory";
+    } else {
+      for (PlayerNumber pn : {PLAYER_1, PLAYER_2}) {
+        if (!GAMESTATE->IsPlayerEnabled(pn)) continue;
+        const std::string option = pn == PLAYER_1 ? "capture-p1" : "capture-p2";
+        std::string requested;
+        GetCommandlineArgument(option, &requested);
+        Steps* chosen = nullptr;
+        if (requested.empty()) {
+          for (Steps* candidate : song->GetStepsByStepsType(style->steps_type_)) {
+            if (!chosen || candidate->GetMeter() > chosen->GetMeter() ||
+                (candidate->GetMeter() == chosen->GetMeter() &&
+                 candidate->GetDifficulty() > chosen->GetDifficulty())) {
+              chosen = candidate;
+            }
+          }
+        } else {
+          Difficulty difficulty = StringToDifficulty(requested);
+          chosen = difficulty != Difficulty_Invalid && difficulty < Difficulty_Edit
+                       ? SongUtil::GetStepsByDifficulty(
+                             song, style->steps_type_, difficulty)
+                       : SongUtil::GetStepsByDescription(
+                             song, style->steps_type_, requested);
+        }
+        if (!chosen) {
+          chart_error = ssprintf("No %s chart for player %d in this song",
+                                 requested.empty() ? "matching" : requested.c_str(),
+                                 pn + 1);
+          break;
+        }
+        GAMESTATE->cur_steps_[pn].Set(chosen);
+      }
+    }
+    if (!chart_error.empty()) {
+      std::string captureError;
+      if (GetCommandlineArgument("capture-error", &captureError)) {
+        std::ofstream marker(captureError.c_str());
+        marker << chart_error;
+      }
+      ShutdownGame();
+      return 2;
+    }
+    GamePreferences::m_AutoPlay.Set(PC_AUTOPLAY);
+    bool ready = false;
+    std::string captureError;
+    GetCommandlineArgument("capture-error", &captureError);
+    for (int i = 0; i < 150; ++i) {
+      std::ifstream marker(captureReady.c_str());
+      if (marker.good()) {
+        ready = true;
+        break;
+      }
+      if (!captureError.empty()) {
+        std::ifstream failed(captureError.c_str());
+        if (failed.good()) {
+          ShutdownGame();
+          return 2;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!ready) {
+      if (!captureError.empty()) {
+        std::ofstream marker(captureError.c_str());
+        marker << "Recorder did not attach to the game window within 15 seconds";
+      }
+      ShutdownGame();
+      return 2;
+    }
+  }
+
   /* Now that GAMESTATE is reset, tell SCREENMAN to update the theme (load
    * overlay screens and global sounds), and load the initial screen. */
   SCREENMAN->ThemeChanged();
-  SCREENMAN->SetNewScreen(StepMania::GetInitialScreen());
+  SCREENMAN->SetNewScreen(GetCommandlineArgument("capture-ready")
+                              ? "ScreenGameplay"
+                              : StepMania::GetInitialScreen());
 
   // Do this after ThemeChanged so that we can show a system message
   std::string message;

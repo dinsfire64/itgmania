@@ -342,6 +342,17 @@ void MovieTexture_Generic::UpdateMovie(float seconds) {
     }
   }
 
+  if (GetCommandlineArgument("capture-frames")) {
+    // A fast export can advance several movie frames before the decoder
+    // thread runs. Wait for it and upload every frame due at this time.
+    while (decoder_->WaitForFrame()) {
+      if (first_frame_displayed_ && CheckFrameTime() > 0) break;
+      UpdateFrame();
+      if (finished_) break;
+    }
+    return;
+  }
+
   // If the video looped and the next frame timestamp has wrapped around, sync
   // clock_ so the player does not wait for clock_ to reach the video duration
   // again.
@@ -369,7 +380,8 @@ void MovieTexture_Generic::UpdateFrame() {
 
   // If the video looped and the next frame timestamp has wrapped around, sync
   // clock_
-  if (loop_ && decoder_->IsCurrentFrameReady() &&
+  if (!GetCommandlineArgument("capture-frames") && loop_ &&
+      decoder_->IsCurrentFrameReady() &&
       decoder_->GetTimestamp() < clock_ - 0.5f) {
     clock_ = decoder_->GetTimestamp();
   }
@@ -377,7 +389,8 @@ void MovieTexture_Generic::UpdateFrame() {
   // If the engine clock has significantly outpaced decoding (e.g. gameplay
   // hitch or heavy lag), drop stale frames without uploading to GPU to quickly
   // restore audio/video synchronization.
-  while (decoder_->IsCurrentFrameReady() && first_frame_displayed_ &&
+  while (!GetCommandlineArgument("capture-frames") &&
+         decoder_->IsCurrentFrameReady() && first_frame_displayed_ &&
          CheckFrameTime() < -0.1f) {
     int drop_ret = decoder_->GetFrame(nullptr);
     if (drop_ret == 1 || decoder_->EndOfMovie()) {

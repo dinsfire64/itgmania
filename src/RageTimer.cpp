@@ -32,10 +32,22 @@ constexpr int64_t ONE_SECOND_IN_MICROSECONDS_LL = 1000000LL;
 constexpr double ONE_SECOND_IN_MICROSECONDS_DBL = 1000000.0;
 const RageTimer RageZeroTimer(0, 0);
 static const uint64_t g_iStartTime = ArchHooks::GetSystemTimeInMicroseconds();
+static thread_local uint64_t g_virtual_time = 0;
 
 static inline uint64_t GetTime() noexcept {
-  return ArchHooks::GetSystemTimeInMicroseconds();
+  return g_virtual_time ? g_virtual_time
+                        : ArchHooks::GetSystemTimeInMicroseconds();
 }
+
+void RageTimer::EnableVirtualTime() {
+  g_virtual_time = ArchHooks::GetSystemTimeInMicroseconds();
+}
+
+void RageTimer::AdvanceVirtualTime(uint64_t microseconds) {
+  g_virtual_time += microseconds;
+}
+
+void RageTimer::DisableVirtualTime() { g_virtual_time = 0; }
 
 /* The accuracy of RageTimer::GetTimeSinceStart() is directly tied to the
  * stability of the clock sync. Maintaining precision here is crucial. Too

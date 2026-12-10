@@ -26,6 +26,10 @@ class RageTimer {
   GetTimeSinceStartSeconds();  // This is used where GetTimeSinceStart would be
                                // cast to an int without rounding.
   static uint64_t GetTimeSinceStartMicroseconds();
+  // A deterministic clock for frame export. Only affects the calling thread.
+  static void EnableVirtualTime();
+  static void AdvanceVirtualTime(uint64_t microseconds);
+  static void DisableVirtualTime();
 
   /* Get a timer representing half of the time ago as this one. */
   RageTimer Half() const;

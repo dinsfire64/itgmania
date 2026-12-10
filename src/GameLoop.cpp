@@ -1,6 +1,9 @@
 #include "GameLoop.h"
 
 #include <cmath>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <string>
 
 #include "GameSoundManager.h"
@@ -15,6 +18,8 @@
 #include "Preference.h"
 #include "PrefsManager.h"
 #include "RageDisplay.h"
+#include "RageException.h"
+#include "RageSurface.h"
 #include "RageInput.h"
 #include "RageLog.h"
 #include "RageSoundManager.h"
@@ -23,6 +28,7 @@
 #include "RageTimer.h"
 #include "RageUtil.h"
 #include "ScreenManager.h"
+#include "Screen.h"
 #include "ThemeManager.h"
 #include "arch/ArchHooks/ArchHooks.h"
 #include "global.h"
@@ -276,6 +282,27 @@ void GameLoop::UpdateAllButDraw() {
 }
 
 void GameLoop::RunGameLoop() {
+  std::string capture_frames;
+  const bool exporting = GetCommandlineArgument("capture-frames", &capture_frames);
+  int capture_fps = 0;
+  FILE* frame_stream = nullptr;
+  std::string capture_done;
+  if (exporting) {
+    std::string fps_text;
+    if (!GetCommandlineArgument("capture-fps", &fps_text) ||
+        (capture_fps = StringToInt(fps_text)) < 1 || capture_fps > 120) {
+      RageException::Throw("Invalid capture frame rate");
+    }
+    GetCommandlineArgument("capture-done", &capture_done);
+    frame_stream = fopen(capture_frames.c_str(), "wb");
+    if (!frame_stream) RageException::Throw("Cannot open capture frame stream");
+    RageTimer::EnableVirtualTime();
+    g_GameplayTimer.Touch();
+    g_LastInputTimer.Touch();
+  }
+  const auto export_started = std::chrono::steady_clock::now();
+  auto next_export_report = export_started + std::chrono::seconds(2);
+  uint64_t exported_frames = 0;
   /* People may want to do something else while songs are loading, so do
    * this after loading songs. */
   if (ChangeAppPri()) {
@@ -283,6 +310,12 @@ void GameLoop::RunGameLoop() {
   }
 
   while (!ArchHooks::UserQuit()) {
+    if (exporting) {
+      std::ifstream done(capture_done.c_str());
+      if (done.good()) break;
+      RageTimer::AdvanceVirtualTime(
+          static_cast<uint64_t>(1000000.0 / capture_fps + 0.5));
+    }
     if (!g_NewGame.empty()) {
       DoChangeGame();
     }
@@ -302,6 +335,50 @@ void GameLoop::RunGameLoop() {
     CallEveryNFrames(500, CheckInputDevices);
 
     SCREENMAN->Draw();
+    if (exporting && SCREENMAN->GetTopScreen() &&
+        SCREENMAN->GetTopScreen()->GetScreenType() == gameplay) {
+      RageSurface* frame = DISPLAY->CreateScreenshot();
+      if (!frame || frame->fmt_.bytes_per_pixel_ != 4) {
+        RageException::Throw("Capture requires a 32-bit display surface");
+      }
+      for (int y = 0; y < frame->h_; ++y) {
+        const uint8_t* row = frame->pixels_ + y * frame->pitch_;
+        if (fwrite(row, 1, frame->w_ * 4, frame_stream) !=
+            static_cast<size_t>(frame->w_ * 4)) {
+          delete frame;
+          RageException::Throw("Frame encoder stopped reading");
+        }
+      }
+      delete frame;
+      ++exported_frames;
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= next_export_report) {
+        const double wall_seconds =
+            std::chrono::duration<double>(now - export_started).count();
+        const double video_seconds =
+            static_cast<double>(exported_frames) / capture_fps;
+        fprintf(stderr,
+                "Rendered %llu frames | %.1f s video | %.1f frames/s wall | "
+                "%.2fx video speed\n",
+                static_cast<unsigned long long>(exported_frames),
+                video_seconds, exported_frames / wall_seconds,
+                video_seconds / wall_seconds);
+        fflush(stderr);
+        next_export_report = now + std::chrono::seconds(2);
+      }
+    }
+  }
+  if (frame_stream) fclose(frame_stream);
+  if (exporting) RageTimer::DisableVirtualTime();
+  if (exporting) {
+    const double wall_seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - export_started).count();
+    LOG->Info("Frame export: %llu frames in %.2f wall seconds (%.1f frames/s)",
+              static_cast<unsigned long long>(exported_frames), wall_seconds,
+              wall_seconds > 0 ? exported_frames / wall_seconds : 0.0);
+    fprintf(stderr, "Rendered %llu frames (%.1f s video) in %.1f s\n",
+            static_cast<unsigned long long>(exported_frames),
+            static_cast<double>(exported_frames) / capture_fps, wall_seconds);
   }
 
   // If we ended mid-game, finish up.

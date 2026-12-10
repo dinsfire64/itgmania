@@ -36,6 +36,8 @@ class MovieDecoder {
 
   // Returns true if the frame we want to display has been decoded already.
   virtual bool IsCurrentFrameReady() = 0;
+  // Wait for a decoded frame when deterministic frame export needs one.
+  virtual bool WaitForFrame() = 0;
 
   /*
    * Get the currently-decoded frame.

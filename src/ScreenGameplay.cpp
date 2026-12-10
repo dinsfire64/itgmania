@@ -1,9 +1,12 @@
 #include "ScreenGameplay.h"
 
+static float g_capture_music_seconds = 0;
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -1500,6 +1503,17 @@ void ScreenGameplay::StartPlayingSong(
     p.start_second_ = -start_delay;
   }
 
+  std::string captureFrames;
+  if (GetCommandlineArgument("capture-frames", &captureFrames)) {
+    g_capture_music_seconds = p.start_second_;
+    std::string metadata;
+    if (GetCommandlineArgument("capture-metadata", &metadata)) {
+      std::ofstream out(metadata.c_str());
+      out << GAMESTATE->cur_song_->GetMusicPath() << '\n'
+          << -p.start_second_ << '\n';
+    }
+  }
+
   ASSERT(!sound_music_->IsPlaying());
   {
     float seconds_to_start_fading_out_music, seconds_to_start_transitioning_out;
@@ -1605,6 +1619,12 @@ void ScreenGameplay::PlayAnnouncer(
 }
 
 void ScreenGameplay::UpdateSongPosition(float delta_time) {
+  if (GetCommandlineArgument("capture-frames")) {
+    g_capture_music_seconds += delta_time;
+    GAMESTATE->UpdateSongPosition(
+        g_capture_music_seconds, GAMESTATE->cur_song_->song_timing_, RageTimer());
+    return;
+  }
   if (!sound_music_->IsPlaying()) {
     return;
   }
@@ -2654,6 +2674,11 @@ void ScreenGameplay::SaveStats() {
 }
 
 void ScreenGameplay::SongFinished() {
+  std::string captureDone;
+  if (GetCommandlineArgument("capture-done", &captureDone)) {
+    FILE* marker = fopen(captureDone.c_str(), "w");
+    if (marker != nullptr) fclose(marker);
+  }
   AdjustSync::HandleSongEnd();
   SaveStats();  // Let subclasses save the stats.
   /* Extremely important: if we don't remove attacks before moving on to the

@@ -75,6 +75,7 @@ class MovieDecoder_FFMpeg : public MovieDecoder {
 
   int DecodeMovie() override;
   bool IsCurrentFrameReady() override;
+  bool WaitForFrame() override;
 
   int GetWidth() const override {
     return av_stream_codec_ ? av_stream_codec_->width : 0;
@@ -139,6 +140,7 @@ class MovieDecoder_FFMpeg : public MovieDecoder {
   std::atomic<bool> looping_{false};
   std::atomic<bool> reset_{false};
   std::atomic<bool> end_of_movie_{false};
+  std::atomic<bool> decode_finished_{false};
 };
 
 static struct AVPixelFormat_t {

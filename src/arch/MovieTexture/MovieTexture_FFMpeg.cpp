@@ -188,6 +188,14 @@ bool MovieDecoder_FFMpeg::IsCurrentFrameReady() {
   return !ready_queue_.empty();
 }
 
+bool MovieDecoder_FFMpeg::WaitForFrame() {
+  std::unique_lock<std::mutex> lock(queue_mutex_);
+  can_consume_cv_.wait_for(lock, std::chrono::seconds(5), [this]() {
+    return !ready_queue_.empty() || decode_finished_ || cancel_;
+  });
+  return !ready_queue_.empty();
+}
+
 bool MovieDecoder_FFMpeg::EndOfMovie() {
   std::lock_guard<std::mutex> lock(queue_mutex_);
   return end_of_movie_ && ready_queue_.empty();
@@ -374,6 +382,7 @@ int MovieDecoder_FFMpeg::ReadAndDecodeNextFrame(
 }
 
 int MovieDecoder_FFMpeg::DecodeMovie() {
+  decode_finished_ = false;
   avcodec::AVPacket* packet = avcodec::av_packet_alloc();
   avcodec::AVFrame* raw_frame = avcodec::av_frame_alloc();
 
@@ -456,6 +465,8 @@ int MovieDecoder_FFMpeg::DecodeMovie() {
 
   avcodec::av_frame_free(&raw_frame);
   avcodec::av_packet_free(&packet);
+  decode_finished_ = true;
+  can_consume_cv_.notify_all();
   return cancel_ ? -2 : 0;
 }
 

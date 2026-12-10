@@ -794,6 +794,10 @@ void RageDisplay::DrawCircle(const RageSpriteVertex& v, float radius) {
 
 int GetFrameLimitIntervalAsMicroseconds(
     const ActualVideoModeParams& vm) noexcept {
+  // Offline export advances its own clock and should never wait for display
+  // refresh or for the game window to regain focus.
+  static const bool exporting = GetCommandlineArgument("capture-frames");
+  if (exporting) return 0;
   const bool no_valid_frame_timing_history_or_vsync =
       !vm.vsync_ && vm.rate_ > 0 && g_fFrameLimitPercent.Get() > 0.0f &&
       !g_LastFrameEndedAt.IsZero();

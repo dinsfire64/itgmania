@@ -51,7 +51,11 @@ RageSoundManager::RageSoundManager()
 static LocalizedString COULDNT_FIND_SOUND_DRIVER(
     "RageSoundManager", "Couldn't find a sound driver that works");
 void RageSoundManager::Init() {
-  driver_ = RageSoundDriver::Create(g_sSoundDrivers);
+  // Frame export muxes the song file directly into the MP4. Keep the game's
+  // mixer running for its internal sound state without sending it to a device.
+  // Choose the driver locally so this never changes the saved sound preference.
+  driver_ = RageSoundDriver::Create(
+      GetCommandlineArgument("capture-frames") ? "Null" : g_sSoundDrivers.Get());
   if (driver_ == nullptr) {
     RageException::Throw("%s", COULDNT_FIND_SOUND_DRIVER.GetValue().c_str());
   }
