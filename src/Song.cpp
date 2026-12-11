@@ -47,7 +47,6 @@
 #include "RageTextureManager.h"
 #include "RageThreads.h"
 #include "RageUtil.h"
-#include "RageUtil_AutoPtr.h"
 #include "SongCacheBinary.h"
 #include "SongCacheIndex.h"
 #include "SongManager.h"
@@ -82,11 +81,6 @@ static std::vector<std::string> GetImageCacheDirs() {
 }
 
 Song::Song() {
-  FOREACH_BackgroundLayer(i) background_changes_[i] =
-      AutoPtrCopyOnWrite<VBackgroundChange>(new VBackgroundChange);
-  foreground_changes_ =
-      AutoPtrCopyOnWrite<VBackgroundChange>(new VBackgroundChange);
-
   loaded_from_profile_ = ProfileSlot_Invalid;
   version_ = STEPFILE_VERSION_NUMBER;
   music_sample_start_seconds_ = -1;
@@ -432,9 +426,10 @@ bool Song::LoadFromSongDir(
     if (loaded_from_profile_ != ProfileSlot_Invalid) {
       s->ChangeFilenamesForCustomSong();
     }
-    /* Compress all Steps. During initial caching, this will remove cached
-     * NoteData; during cached loads, this will just remove cached SMData. */
-    s->Compress();
+    s->ReleaseDiskBackedNoteData();
+  }
+  for (Steps* s : unknown_style_steps_) {
+    s->ReleaseDiskBackedNoteData();
   }
 
   // Load the cached Images, if it's not loaded already.
@@ -1121,7 +1116,7 @@ void Song::TidyUpData(
    * their source's values. On cache loads the stats and first/last second
    * already came from the cache file -- nothing to recalculate. */
   if (!from_cache) {
-    ReCalculateStepStatsAndLastSecond(true);
+    ReCalculateStepStatsAndLastSecond();
   }
   // If the music length is suspiciously shorter than the last second, adjust
   // the length.  This prevents the ogg patch from setting a false length. -Kyz
@@ -1196,18 +1191,16 @@ void Song::TranslateTitles() {
       sub_title_translit_, artist_translit_);
 }
 
-void Song::ReCalculateStepStatsAndLastSecond(bool wipe_note_data) {
+void Song::ReCalculateStepStatsAndLastSecond() {
   float local_first = FLT_MAX;  // inf
   // Make sure we're at least as long as the specified amount below.
   float local_last = this->specified_last_second_;
 
   for (unsigned i = 0; i < steps_.size(); i++) {
     Steps* steps = steps_[i];
-    steps->CalculateStepStats(music_length_seconds_);
-
-    // Must initialize before the gotos.
     NoteData temp_note_data;
     steps->GetNoteData(temp_note_data);
+    steps->CalculateStepStats(music_length_seconds_, temp_note_data);
 
     // calculate lastSecond
 
@@ -1219,26 +1212,21 @@ void Song::ReCalculateStepStatsAndLastSecond(bool wipe_note_data) {
       // Don't set first/last beat based on lights.  They often start very
       // early and end very late.
       if (steps->steps_type_ == StepsType_lights_cabinet) {
-        continue;  // no need to wipe this.
+        continue;
       }
 
       /* Many songs have stray, empty song patterns. Ignore them, so they
        * don't force the first beat of the whole song to 0. */
-      if (temp_note_data.GetLastRow() != 0) {
-        local_first = std::min(
-            local_first, steps->GetTimingData()->GetElapsedTimeFromBeatNoOffset(
-                             temp_note_data.GetFirstBeat()));
-        local_last = std::max(
-            local_last, steps->GetTimingData()->GetElapsedTimeFromBeatNoOffset(
-                            temp_note_data.GetLastBeat()));
+      if (temp_note_data.GetLastRow() == 0) {
+        continue;
       }
-    }
 
-    // Wipe NoteData
-    if (wipe_note_data) {
-      NoteData dummy;
-      dummy.SetNumTracks(temp_note_data.GetNumTracks());
-      steps->SetNoteData(dummy);
+      local_first = std::min(
+          local_first, steps->GetTimingData()->GetElapsedTimeFromBeatNoOffset(
+                           temp_note_data.GetFirstBeat()));
+      local_last = std::max(
+          local_last, steps->GetTimingData()->GetElapsedTimeFromBeatNoOffset(
+                          temp_note_data.GetLastBeat()));
     }
   }
 
@@ -1258,7 +1246,7 @@ bool Song::HasStepsTypeAndDifficulty(StepsType st, Difficulty dc) const {
 void Song::Save(bool autosave) {
   LOG->Trace("Song::SaveToSongFile()");
 
-  ReCalculateStepStatsAndLastSecond(false);
+  ReCalculateStepStatsAndLastSecond();
   TranslateTitles();
 
   // Save the new files. These calls make backups on their own.
@@ -1275,6 +1263,12 @@ void Song::Save(bool autosave) {
   // saved in the .sm format.  So saving the .sm is disabled.
   if (!AnyChartUsesSplitTiming()) {
     SaveToSMFile();
+  }
+  for (Steps* steps : steps_) {
+    steps->ReleaseDiskBackedNoteData();
+  }
+  for (Steps* steps : unknown_style_steps_) {
+    steps->ReleaseDiskBackedNoteData();
   }
 }
 
@@ -1331,7 +1325,6 @@ bool Song::SaveToSSCFile(std::string s_path, bool autosave) {
       continue;
     }
 
-    steps->SetFilename(path);
     steps_to_save.push_back(steps);
   }
   for (Steps* s : unknown_style_steps_) {
@@ -1344,6 +1337,17 @@ bool Song::SaveToSSCFile(std::string s_path, bool autosave) {
 
   if (!NotesWriterSSC::Write(path, *this, steps_to_save)) {
     return false;
+  }
+
+  for (Steps* steps : steps_) {
+    if (!steps->IsAutogen() && !steps->WasLoadedFromProfile()) {
+      steps->SetFilename(path);
+    }
+  }
+  for (Steps* steps : unknown_style_steps_) {
+    if (!steps->WasLoadedFromProfile()) {
+      steps->SetFilename(path);
+    }
   }
 
   RemoveAutosave();
@@ -1399,6 +1403,9 @@ void Song::RemoveAutosave() {
         steps_[i]->SetFilename(
             SetExtension(steps_[i]->GetFilename(), extension));
       }
+    }
+    for (Steps* s : unknown_style_steps_) {
+      s->SetFilename(SetExtension(s->GetFilename(), extension));
     }
     FILEMAN->Remove(autosave_path);
     loaded_from_autosave_ = false;
@@ -1588,17 +1595,17 @@ bool Song::HasPreviewVid() const {
 
 const std::vector<BackgroundChange>& Song::GetBackgroundChanges(
     BackgroundLayer bl) const {
-  return *(background_changes_[bl]);
+  return background_changes_[bl];
 }
 std::vector<BackgroundChange>& Song::GetBackgroundChanges(BackgroundLayer bl) {
-  return *(background_changes_[bl].Get());
+  return background_changes_[bl];
 }
 
 const std::vector<BackgroundChange>& Song::GetForegroundChanges() const {
-  return *foreground_changes_;
+  return foreground_changes_;
 }
 std::vector<BackgroundChange>& Song::GetForegroundChanges() {
-  return *foreground_changes_.Get();
+  return foreground_changes_;
 }
 
 // We want to return a filename, We use this function for that.

@@ -453,23 +453,6 @@ void ScreenGameplay::Init() {
   /* Called once per stage (single song or single course). */
   GAMESTATE->BeginStage();
 
-  int player = 1;
-  FOREACH_EnabledPlayerInfo(player_info_, pi) {
-    unsigned int count = pi->steps_queue_.size();
-
-    for (unsigned int i = 0; i < count; i++) {
-      Steps* cur_steps = pi->steps_queue_[i];
-      if (cur_steps->IsNoteDataEmpty()) {
-        if (cur_steps->GetNoteDataFromSimfile()) {
-          LOG->Trace("Notes should be loaded for player %d", player);
-        } else {
-          LOG->Trace("Error loading notes for player %d", player);
-        }
-      }
-    }
-    player++;
-  }
-
   if (!GAMESTATE->IsCourseMode() && !GAMESTATE->demonstration_or_jukebox_) {
     // fill in difficulty of CPU players with that of the first human player
     // this should not need to worry about step content.
@@ -1073,19 +1056,29 @@ void ScreenGameplay::SetupSong(int song_index) {
      * because of an attack ending. */
     pi->GetPlayerState()->Update(0);
 
+    // load auto keysounds
+    NoteData auto_keysound_nd;
+    auto_keysound_nd.SetNumTracks(transformed.GetNumTracks());
+    bool has_auto_keysounds = false;
+    for (int t = 0; t < transformed.GetNumTracks(); ++t) {
+      for (NoteData::const_iterator it = transformed.begin(t);
+           it != transformed.end(t); ++it) {
+        if (it->second.type_ == TapNoteType_AutoKeysound) {
+          auto_keysound_nd.SetTapNote(t, it->first, it->second);
+          has_auto_keysounds = true;
+        }
+      }
+    }
+    auto_keysounds_.Load(pi->GetStepsAndTrailIndex(), auto_keysound_nd);
+
     // load player
     {
-      pi->note_data_ = transformed;
-      NoteDataUtil::RemoveAllTapsOfType(
-          pi->note_data_, TapNoteType_AutoKeysound);
+      pi->note_data_ = std::move(transformed);
+      if (has_auto_keysounds) {
+        NoteDataUtil::RemoveAllTapsOfType(
+            pi->note_data_, TapNoteType_AutoKeysound);
+      }
       pi->player_->Load();
-    }
-
-    // load auto keysounds
-    {
-      NoteData nd = transformed;
-      NoteDataUtil::RemoveAllTapsExceptForType(nd, TapNoteType_AutoKeysound);
-      auto_keysounds_.Load(pi->GetStepsAndTrailIndex(), nd);
     }
 
     {

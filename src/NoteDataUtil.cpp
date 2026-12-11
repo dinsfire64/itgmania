@@ -141,51 +141,57 @@ static void LoadFromSMNoteDataStringWithPlayer(
 
       int track = 0;
       while (track < num_tracks && p < end_line) {
-        TapNote tn;
-        char ch = *p;
+        char ch = *p++;
+        if (ch == '0' && (p >= end_line || *p != '[')) {
+          track++;
+          continue;
+        }
 
+        TapNote tn;
         switch (ch) {
           case '0':
-            tn = TAP_EMPTY;
             break;
           case '1':
             tn = TAP_ORIGINAL_TAP;
             break;
           case '2':
           case '4':
-            // case 'N': // minefield
             tn = ch == '2' ? TAP_ORIGINAL_HOLD_HEAD : TAP_ORIGINAL_ROLL_HEAD;
-            /*
-            // upcoming code for minefields -aj
-            switch(ch)
-            {
-            case '2': tn = TAP_ORIGINAL_HOLD_HEAD; break;
-            case '4': tn = TAP_ORIGINAL_ROLL_HEAD; break;
-            case 'N': tn = TAP_ORIGINAL_MINE_HEAD; break;
-            }
-            */
 
             /* Set the hold note to have infinite length. We'll clamp
              * it when we hit the tail. */
             tn.duration_ = MAX_NOTE_ROW;
             break;
           case '3': {
-            // This is the end of a hold. Search for the beginning.
-            int head_row;
-            if (!out.IsHoldNoteAtRow(track, index, &head_row)) {
+            // This is the end of a hold. Search backwards from the end of the
+            // track.
+            bool found_head = false;
+            auto it = out.end(track);
+            const auto track_begin = out.begin(track);
+            while (it != track_begin) {
+              --it;
+              if (it->first >= index) {
+                continue;
+              }
+              const TapNoteType t = it->second.type_;
+              if (t == TapNoteType_AutoKeysound) {
+                continue;
+              }
+              if (t == TapNoteType_HoldHead &&
+                  it->second.duration_ == MAX_NOTE_ROW) {
+                it->second.duration_ = index - it->first;
+                found_head = true;
+              }
+              break;
+            }
+            if (!found_head) {
               int n = intptr_t(end_line) - intptr_t(begin_line);
               LOG->Warn("Unmatched 3 in \"%.*s\"", n, begin_line);
-            } else {
-              out.FindTapNote(track, head_row)->second.duration_ =
-                  index - head_row;
             }
 
             // This won't write tn, but keep parsing normally anyway.
             break;
           }
-          //				case 'm':
-          // Don't be loose with the definition.  Use only 'M' since
-          // that's what we've been writing to disk.  -Chris
           case 'M':
             tn = TAP_ORIGINAL_MINE;
             break;
@@ -206,35 +212,8 @@ static void LoadFromSMNoteDataStringWithPlayer(
              * due to invalid data. We should probably check for this when
              * we load SM data for the first time ... */
             // FAIL_M("Invalid data in SM");
-            tn = TAP_EMPTY;
             break;
         }
-
-        p++;
-        // We won't scan past the end of the line so these are safe to do.
-#if 0
-				// look for optional attack info (e.g. "{tipsy,50% drunk:15.2}")
-				if( *p == '{' )
-				{
-					p++;
-
-					char szModifiers[256] = "";
-					float fDurationSeconds = 0;
-					if( sscanf( p, "%255[^:]:%f}", szModifiers, &fDurationSeconds ) == 2 )	// not fatal if this fails due to malformed data
-					{
-						tn.type = TapNoteType_Attack;
-						tn.attack_modifiers_ = szModifiers;
-		 				tn.attack_duration_seconds_ = fDurationSeconds;
-					}
-
-					// skip past the '}'
-					while( p < endLine )
-					{
-						if( *(p++) == '}' )
-							break;
-					}
-				}
-#endif
 
         // look for optional keysound index (e.g. "[123]")
         if (*p == '[') {
@@ -254,23 +233,6 @@ static void LoadFromSMNoteDataStringWithPlayer(
           }
         }
 
-#if 0
-				// look for optional item name (e.g. "<potion>"),
-				// where the name in the <> is a Lua function defined elsewhere
-				// (Data/ItemTypes.lua, perhaps?) -aj
-				if( *p == '<' )
-				{
-					p++;
-
-					// skip past the '>'
-					while( p < endLine )
-					{
-						if( *(p++) == '>' )
-							break;
-					}
-				}
-#endif
-
         /* Optimization: if we pass TAP_EMPTY, NoteData will do a search
          * to remove anything in this position.  We know that there's nothing
          * there, so avoid the search. */
@@ -286,20 +248,18 @@ static void LoadFromSMNoteDataStringWithPlayer(
 
   // Make sure we don't have any hold notes that didn't find a tail.
   for (int t = 0; t < out.GetNumTracks(); t++) {
-    NoteData::iterator begin = out.begin(t);
-    while (begin != out.end(t)) {
-      const TapNote& tn = begin->second;
+    out.EraseIf(t, [](const NoteData::RowTapNote& kv) {
+      const TapNote& tn = kv.second;
       if (tn.type_ == TapNoteType_HoldHead && tn.duration_ == MAX_NOTE_ROW) {
         LOG->UserLog(
             "", "",
             "While loading .sm/.ssc note data, there was an unmatched 2 at "
             "beat %f",
-            NoteRowToBeat(begin->first));
-        begin = out.RemoveTapNote(t, begin);
-      } else {
-        ++begin;
+            NoteRowToBeat(kv.first));
+        return true;
       }
-    }
+      return false;
+    });
   }
   out.RevalidateATIs(std::vector<int>(), false);
 }
@@ -1184,11 +1144,9 @@ void NoteDataUtil::RemoveQuads(
 void NoteDataUtil::RemoveSpecificTapNotes(
     NoteData& inout, TapNoteType tn, int start_index, int end_index) {
   for (int t = 0; t < inout.GetNumTracks(); t++) {
-    FOREACH_NONEMPTY_ROW_IN_TRACK_RANGE(inout, t, r, start_index, end_index) {
-      if (inout.GetTapNote(t, r).type_ == tn) {
-        inout.SetTapNote(t, r, TAP_EMPTY);
-      }
-    }
+    inout.EraseIfInRange(
+        t, start_index, end_index,
+        [tn](const NoteData::RowTapNote& kv) { return kv.second.type_ == tn; });
   }
   inout.RevalidateATIs(std::vector<int>(), false);
 }
@@ -1206,13 +1164,13 @@ void NoteDataUtil::RemoveLifts(
 void NoteDataUtil::RemoveFakes(
     NoteData& inout, const TimingData& timing_data, int start_index,
     int end_index) {
-  RemoveSpecificTapNotes(inout, TapNoteType_Fake, start_index, end_index);
   for (int t = 0; t < inout.GetNumTracks(); t++) {
-    FOREACH_NONEMPTY_ROW_IN_TRACK_RANGE(inout, t, r, start_index, end_index) {
-      if (!timing_data.IsJudgableAtRow(r)) {
-        inout.SetTapNote(t, r, TAP_EMPTY);
-      }
-    }
+    inout.EraseIfInRange(
+        t, start_index, end_index,
+        [&timing_data](const NoteData::RowTapNote& kv) {
+          return kv.second.type_ == TapNoteType_Fake ||
+                 !timing_data.IsJudgableAtRow(kv.first);
+        });
   }
   inout.RevalidateATIs(std::vector<int>(), false);
 }
@@ -1990,12 +1948,10 @@ void NoteDataUtil::SwapSides(NoteData& inout) {
 void NoteDataUtil::Little(NoteData& inout, int start_index, int end_index) {
   // filter out all non-quarter notes
   for (int t = 0; t < inout.GetNumTracks(); t++) {
-    FOREACH_NONEMPTY_ROW_IN_TRACK_RANGE(inout, t, i, start_index, end_index) {
-      if (i % ROWS_PER_BEAT == 0) {
-        continue;
-      }
-      inout.SetTapNote(t, i, TAP_EMPTY);
-    }
+    inout.EraseIfInRange(
+        t, start_index, end_index, [](const NoteData::RowTapNote& kv) {
+          return kv.first % ROWS_PER_BEAT != 0;
+        });
   }
   inout.RevalidateATIs(std::vector<int>(), false);
 }
@@ -2864,33 +2820,20 @@ void NoteDataUtil::DeleteRows(
 
 void NoteDataUtil::RemoveAllTapsOfType(
     NoteData& in_out, TapNoteType type_to_remove) {
-  /* Be very careful when deleting the tap notes. Erasing elements from maps
-   * using iterators invalidates only the iterator that is being erased. To that
-   * end, increment the iterator before deleting the elment of the map.
-   */
   for (int t = 0; t < in_out.GetNumTracks(); t++) {
-    for (NoteData::iterator iter = in_out.begin(t); iter != in_out.end(t);) {
-      if (iter->second.type_ == type_to_remove) {
-        iter = in_out.RemoveTapNote(t, iter);
-      } else {
-        ++iter;
-      }
-    }
+    in_out.EraseIf(t, [type_to_remove](const NoteData::RowTapNote& kv) {
+      return kv.second.type_ == type_to_remove;
+    });
   }
   in_out.RevalidateATIs(std::vector<int>(), false);
 }
 
 void NoteDataUtil::RemoveAllTapsExceptForType(
     NoteData& in_out, TapNoteType type_to_keep) {
-  /* Same as in RemoveAllTapsOfType(). */
   for (int t = 0; t < in_out.GetNumTracks(); t++) {
-    for (NoteData::iterator iter = in_out.begin(t); iter != in_out.end(t);) {
-      if (iter->second.type_ != type_to_keep) {
-        iter = in_out.RemoveTapNote(t, iter);
-      } else {
-        ++iter;
-      }
-    }
+    in_out.EraseIf(t, [type_to_keep](const NoteData::RowTapNote& kv) {
+      return kv.second.type_ != type_to_keep;
+    });
   }
   in_out.RevalidateATIs(std::vector<int>(), false);
 }

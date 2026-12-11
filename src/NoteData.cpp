@@ -845,6 +845,13 @@ void NoteData::SetTapNote(int track, int row, const TapNote& t) {
   }
 
   TrackMap& track_map = tap_notes_[track];
+  if (track_map.empty() || row > track_map.back().first) {
+    if (t != TAP_EMPTY) {
+      track_map.emplace_back(row, t);
+    }
+    return;
+  }
+
   auto it = lower_bound(track, row);
   bool found = (it != track_map.end() && it->first == row);
 
@@ -1186,6 +1193,7 @@ NoteData::_all_tracks_iterator<ND, iter, TN>::_all_tracks_iterator(
       COPY_OTHER(track_),
       COPY_OTHER(reverse_),
       COPY_OTHER(prev_current_rows_),
+      COPY_OTHER(inclusive_),
       COPY_OTHER(start_row_),
       COPY_OTHER(end_row_)
 #undef COPY_OTHER
@@ -1214,6 +1222,7 @@ NoteData::_all_tracks_iterator<ND, iter, TN>::operator=(
   SWAP_OTHER(track_);
   SWAP_OTHER(reverse_);
   SWAP_OTHER(prev_current_rows_);
+  SWAP_OTHER(inclusive_);
   SWAP_OTHER(start_row_);
   SWAP_OTHER(end_row_);
 #undef SWAP_OTHER
